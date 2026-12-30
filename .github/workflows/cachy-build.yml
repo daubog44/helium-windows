@@ -148,8 +148,8 @@ jobs:
         run: |
           [[ "$REV" =~ ^[0-9]+$ ]] || exit 2
           v="$TAG-cachy.$REV"; cd pkg
-          f="helium_${v}_x64-installer.exe"
-          mv "helium_${TAG}_x64-installer.exe" "$f"
+          f="helium_${v}_x64-mini-installer.exe"
+          mv "helium_${TAG}_x64-mini-installer.exe" "$f"
           mv "helium_${TAG}_x64-windows.zip" "helium_${v}_x64-windows.zip"
           jq -n --arg version "$TAG" --arg rev "$REV" --arg chromium "$CHROMIUM" --arg upstream "$UPSTREAM" --arg cachy "$GITHUB_SHA" \
             --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --arg file "$f" \
