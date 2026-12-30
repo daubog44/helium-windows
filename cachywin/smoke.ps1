@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][string]$Dir, [Parameter(Mandatory)][string]$Tag, [s
 $ErrorActionPreference = 'Stop'
 $p = 'HKLM:\SOFTWARE\Policies\Helium'; $null = New-Item $p -Force
 Set-ItemProperty $p HighEfficiencyModeEnabled 1 -Type DWord; Set-ItemProperty $p MemorySaverModeSavings 2 -Type DWord
-$i = Get-Item "$Dir\helium_${Tag}_x64-installer.exe"
+$i = Get-Item "$Dir\helium_${Tag}_x64-mini-installer.exe"
 $r = Start-Process $i.FullName -ArgumentList '--do-not-launch-chrome' -PassThru
 if (-not $r.WaitForExit(180000)) { throw 'installer still running after 3 minutes' }
 $app = "$env:LOCALAPPDATA\imput\Helium\Application"; $exe = "$app\chrome.exe"

@@ -4,6 +4,7 @@
 //   https     una pagina HTTPS vera
 //   discard   build custom: una scheda ferma viene scaricata dal browser stesso (tempo ridotto a 30 s, servono le policy di Memory Saver)
 //   sleeper   estensione cachywin-tab-sleeper con attesa di 1 minuto: scarica la scheda ferma, non quelle con testo, fissate o in chiamata
+//   ext       --bf 1: l'estensione cachywin-tab-sleeper deve essere attiva; --bf 0: non deve esserlo
 //   cmdline   riga di comando con cui gira il browser
 // Esce con 0 se la prova riesce. "Scaricata" = la pagina ha chiuso la connessione aperta verso il server locale.
 import http from 'node:http';
@@ -74,6 +75,9 @@ try {
   } else if (mode === 'https') {
     const s = await attach(await open('https://example.com/'));
     check(/Example/.test(await until(() => js(s, 'document.title'), 15000) || ''), 'pagina HTTPS');
+  } else if (mode === 'ext') {
+    const sw = await until(async () => (await send('Target.getTargets')).targetInfos.find(x => x.url.endsWith('/sleeper.js')), 25000);
+    check(!!sw === (arg('--bf') === '1'), `estensione ${sw ? 'attiva' : 'assente'}`);
   } else if (mode === 'cmdline') {
     const v = await send('Browser.getVersion'); const s = await attach(await open('chrome://version/'));
     console.log(v.product, '\n' + await js(s, 'document.querySelector("#command_line").textContent'));
@@ -106,7 +110,7 @@ try {
       check(now, 'la scheda scaricata resta nella barra');
       if (now) { await send('Target.activateTarget', { targetId: now.targetId }); check(await until(() => live.get('idle') === 1, 10000), 'si ricarica quando la si riapre'); }
     }
-  } else { console.error('--mode bfcache|https|cmdline|discard|sleeper'); failed = 1; }
+  } else { console.error('--mode bfcache|https|ext|cmdline|discard|sleeper'); failed = 1; }
 } finally {
   await Promise.race([send('Browser.close'), sleep(2000)]); await sleep(1500);
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (e) { console.error('profilo temporaneo non cancellato:', dir, e.code); }
