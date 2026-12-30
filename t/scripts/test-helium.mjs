@@ -41,7 +41,11 @@ if (ext) {   // copia con 1 minuto al posto di 15: stesso codice, prova breve
   const to = path.join(dir, 'ext'); fs.cpSync(ext, to, { recursive: true });
   const f = path.join(to, 'sleeper.js'), s = fs.readFileSync(f, 'utf8');
   if (!s.includes('const IDLE_MIN = 15;')) throw new Error('sleeper.js: IDLE_MIN non e\' 15');
-  fs.writeFileSync(f, s.replace('const IDLE_MIN = 15;', 'const IDLE_MIN = 1;')); extra.push(`--load-extension=${to}`);
+  // --trace: annota ogni lettura e ogni decisione, per capire una prova fallita
+  const t = !process.argv.includes('--trace') ? s : s.replace('    return r ? r.some', "    await note('letta', id, JSON.stringify(r)); return r ? r.some")
+    .replace('    if (b === false) await', "    await note('decisa', t.id, [t.url.split('=').pop(), t.frozen, s?.busy, b, t.lastAccessed, s?.at].join(' ')); if (b === false) await")
+    + '\nasync function note(w, id, v) { await chrome.storage.local.set({ [Date.now() + " " + w + " " + id + " " + Math.random()]: v }); }\n';
+  fs.writeFileSync(f, t.replace('const IDLE_MIN = 15;', 'const IDLE_MIN = 1;')); extra.push(`--load-extension=${to}`);
 }
 const child = spawn(exe, [`--user-data-dir=${path.join(dir, 'p')}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
   '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...extra, 'about:blank'], { stdio: 'ignore' });
@@ -115,7 +119,11 @@ try {
       const gone = await until(() => live.get('idle') === 0, 125000);
       check(gone, `scheda ferma scaricata dopo ${Math.round((Date.now() - t) / 1000)} s (attesa 60)`);
       await sleep(35000);
-      for (const n of ['typed', 'call', 'pinned', 'front']) check(live.get(n) === 1, `scheda "${n}" intatta`);
+      for (const n of ['typed', 'call', 'pinned', 'front']) check(live.get(n) === 1, `scheda "${n}" intatta (connessioni ${live.get(n)})`);
+      if (process.argv.includes('--trace')) {
+        const x = await attach(await open(sw.url.replace('sleeper.js', 'manifest.json')));
+        console.log(await js(x, "Promise.all([chrome.tabs.query({}),chrome.storage.local.get(null)]).then(([t,l])=>t.map(x=>x.id+' '+x.url.split('=').pop()+(x.discarded?' scaricata':'')).concat(Object.keys(l).sort().map(k=>k.replace(/ [^ ]+$/,'')+' '+l[k])).join('\\n'))"));
+      }
       const now = (await send('Target.getTargets')).targetInfos.find(x => x.url.includes('/idle'));
       check(now, 'la scheda scaricata resta nella barra');
       if (now) { await send('Target.activateTarget', { targetId: now.targetId }); check(await until(() => live.get('idle') === 1, 10000), 'si ricarica quando la si riapre'); }

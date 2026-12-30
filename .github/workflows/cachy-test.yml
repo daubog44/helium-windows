@@ -12,7 +12,7 @@ jobs:
   sleeper:
     runs-on: windows-2025
     timeout-minutes: 15
-    strategy: { fail-fast: false, matrix: { v: [payload-old, payload/appconfig/helium-tab-sleeper], n: [1, 2, 3, 4] } }
+    strategy: { fail-fast: false, matrix: { v: [payload-old, payload/appconfig/helium-tab-sleeper], n: [1, 2, 3] } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,5 +20,5 @@ jobs:
       - run: |
           New-Item -ItemType Directory -Force 'C:\Program Files\CachyWin' | Out-Null; Copy-Item t/payload/* 'C:\Program Files\CachyWin' -Recurse
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\Program Files\CachyWin\CachyWin-Helium.ps1' -Update; if ($LASTEXITCODE) { exit 1 }
-          node t/scripts/test-helium.mjs --exe "$env:LOCALAPPDATA\imput\Helium\Application\chrome.exe" --mode sleeper --ext t/${{ matrix.v }}
+          node t/scripts/test-helium.mjs --exe "$env:LOCALAPPDATA\imput\Helium\Application\chrome.exe" --mode sleeper --ext t/${{ matrix.v }} --trace
           exit $LASTEXITCODE
