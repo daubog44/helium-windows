@@ -3,7 +3,7 @@
 //   bfcache   quante pagine restano nella cache avanti/indietro (--bf: valore atteso)
 //   https     una pagina HTTPS vera
 //   discard   build custom: una scheda ferma viene scaricata dal browser stesso (tempo ridotto a 30 s, servono le policy di Memory Saver)
-//   sleeper   estensione cachywin-tab-sleeper con attesa di 1 minuto: scarica la scheda ferma, non quelle con testo, fissate o in chiamata
+//   sleeper   estensione cachywin-tab-sleeper con attesa di mezzo minuto: scarica la scheda ferma, non quelle con testo, fissate o in chiamata
 //   ext       --bf 1: l'estensione cachywin-tab-sleeper deve essere attiva; --bf 0: non deve esserlo
 //   cmdline   riga di comando con cui gira il browser
 // Esce con 0 se la prova riesce. "Scaricata" = la pagina ha chiuso la connessione aperta verso il server locale.
@@ -37,15 +37,16 @@ const base = `http://127.0.0.1:${server.address().port}`;
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-helium-test-'));
 let ext = arg('--ext', '');
-if (ext) {   // copia con 1 minuto al posto di 15: stesso codice, prova breve
+if (ext) {   // copia con mezzo minuto al posto di 15: stesso codice, prova breve
   const to = path.join(dir, 'ext'); fs.cpSync(ext, to, { recursive: true });
   const f = path.join(to, 'sleeper.js'), s = fs.readFileSync(f, 'utf8');
   if (!s.includes('const IDLE_MIN = 15;')) throw new Error('sleeper.js: IDLE_MIN non e\' 15');
+  fs.writeFileSync(path.join(to, 'prova.html'), '');
   // --trace: annota ogni lettura e ogni decisione, per capire una prova fallita
   const t = !process.argv.includes('--trace') ? s : s.replace('    return r ? r.some', "    await note('letta', id, JSON.stringify(r)); return r ? r.some")
     .replace('    if (b === false) await', "    await note('decisa', t.id, [t.url.split('=').pop(), t.frozen, s?.busy, b, t.lastAccessed, s?.at].join(' ')); if (b === false) await")
     + '\nasync function note(w, id, v) { await chrome.storage.local.set({ [Date.now() + " " + w + " " + id + " " + Math.random()]: v }); }\n';
-  fs.writeFileSync(f, t.replace('const IDLE_MIN = 15;', 'const IDLE_MIN = 1;')); extra.push(`--load-extension=${to}`);
+  fs.writeFileSync(f, t.replace('const IDLE_MIN = 15;', 'const IDLE_MIN = 0.5;')); extra.push(`--load-extension=${to}`);
 }
 const child = spawn(exe, [`--user-data-dir=${path.join(dir, 'p')}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
   '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...extra, 'about:blank'], { stdio: 'ignore' });
@@ -62,6 +63,12 @@ ws.onmessage = m => { const d = JSON.parse(m.data); wait.get(d.id)?.(d.result ??
 const send = (method, params = {}, sessionId) => Promise.race([new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method, params, sessionId })); }), sleep(15000)]);
 const attach = async targetId => (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
 const js = async (s, expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }, s))?.result?.value;
+// Al primo avvio uBlock annulla le richieste finche' non ha caricato le liste: si ricarica finche' la pagina non e' davvero collegata
+const openLive = async n => {
+  const id = await open(`${base}/${n}?n=${n}`), s = await attach(id);
+  for (let i = 0; i < 20 && !await until(() => live.get(n) === 1, 2000, 100); i++) { console.log(`     ${n}: non collegata, ricarico`); await send('Page.reload', {}, s); }
+  check(live.get(n) === 1, `scheda "${n}" collegata`); await send('Target.detachFromTarget', { sessionId: s }); return id;
+};
 const open = async url => { const { targetId } = await send('Target.createTarget', { url }); await sleep(1500); return targetId; };
 
 try {
@@ -97,33 +104,29 @@ try {
     const sw = await until(async () => (await send('Target.getTargets')).targetInfos.find(x => x.type === 'service_worker' && x.url.endsWith('/sleeper.js')), 15000);
     check(sw, 'estensione caricata senza modalita\' sviluppatore');
     if (sw) {
-      const typed = await open(`${base}/typed?n=typed`); let s = await attach(typed);
+      const typed = await openLive('typed'); let s = await attach(typed);
       await js(s, 'i.focus()'); await send('Input.insertText', { text: 'bozza' }, s);
       check(await js(s, 'i.value') === 'bozza', 'testo digitato'); await send('Target.detachFromTarget', { sessionId: s });
-      const call = await open(`${base}/call?n=call`); s = await attach(call);
+      const call = await openLive('call'); s = await attach(call);
       // Fotocamera finta; dove il sistema non la offre, un flusso da canvas: per l'estensione conta che un video riceva un flusso dal vivo
       const how = await js(s, `Promise.race([navigator.mediaDevices.getUserMedia({video:true}),new Promise((_,j)=>setTimeout(()=>j({name:'nessuna risposta'}),8000))])
-        .then(m=>[m,'fotocamera finta'],e=>[document.createElement('canvas').captureStream(),'flusso da canvas (fotocamera: '+e.name+')']).then(([m,t])=>{v.srcObject=m;return t})`);
+        .then(m=>[m,'fotocamera finta'],e=>[(c=>(c.getContext('2d'),c.captureStream()))(document.createElement('canvas')),'flusso da canvas (fotocamera: '+e.name+')']).then(([m,t])=>{v.srcObject=m;return t})`);
       check(how, `chiamata simulata: ${how}`);
       await send('Target.detachFromTarget', { sessionId: s });
-      const idle = await open(`${base}/idle?n=idle`);
-      await open(`${base}/pinned?n=pinned`);
+      await openLive('idle'); await openLive('pinned');
       s = await attach(sw.targetId);
       check(await js(s, `chrome.tabs.query({url:'${base}/pinned*'}).then(t=>chrome.tabs.update(t[0].id,{pinned:true})).then(t=>t.pinned)`), 'scheda fissata');
       await send('Target.detachFromTarget', { sessionId: s });
-      await open(`${base}/front?n=front`);
-      const t = Date.now(); await sleep(45000);
-      s = await attach(sw.targetId);   // cosa sa l'estensione poco prima di decidere
-      console.log('     stato:', await js(s, "Promise.all([chrome.tabs.query({}),chrome.storage.session.get(null)]).then(([t,a])=>JSON.stringify(t.map(x=>[x.url.split('/').pop(),x.active?'attiva':'',x.frozen?'congelata':'',a['t'+x.id]?.busy??'nessuna lettura'].join(' '))))"));
-      await send('Target.detachFromTarget', { sessionId: s });
-      const gone = await until(() => live.get('idle') === 0, 125000);
-      check(gone, `scheda ferma scaricata dopo ${Math.round((Date.now() - t) / 1000)} s (attesa 60)`);
+      await openLive('front');
+      const t = Date.now(); const gone = await until(() => live.get('idle') === 0, 100000);
+      check(gone, `scheda ferma scaricata dopo ${Math.round((Date.now() - t) / 1000)} s (attesa 30)`);
       await sleep(35000);
       for (const n of ['typed', 'call', 'pinned', 'front']) check(live.get(n) === 1, `scheda "${n}" intatta (connessioni ${live.get(n)})`);
-      if (process.argv.includes('--trace')) {
-        const x = await attach(await open(sw.url.replace('sleeper.js', 'manifest.json')));
-        console.log(await js(x, "Promise.all([chrome.tabs.query({}),chrome.storage.local.get(null)]).then(([t,l])=>t.map(x=>x.id+' '+x.url.split('=').pop()+(x.discarded?' scaricata':'')).concat(Object.keys(l).sort().map(k=>k.replace(/ [^ ]+$/,'')+' '+l[k])).join('\\n'))"));
-      }
+      const x = await attach(await open(sw.url.replace('sleeper.js', 'prova.html')));   // pagina della copia di prova: legge lo stato vero delle schede
+      const [tabs, log] = JSON.parse(await js(x, "Promise.all([chrome.tabs.query({}),chrome.storage.local.get(null)]).then(r=>JSON.stringify(r))") || '[[],{}]');
+      const asleep = tabs.filter(t => t.discarded).map(t => t.url.split('=').pop()).join();
+      check(asleep === 'idle', `schede scaricate secondo il browser: ${asleep}`);
+      if (process.argv.includes('--trace')) console.log(tabs.map(t => `     ${t.id} = ${t.url.split('=').pop()}`).concat(Object.keys(log).sort().map(k => `     ${k.replace(/ [^ ]+$/, '')}: ${log[k]}`)).join('\n'));
       const now = (await send('Target.getTargets')).targetInfos.find(x => x.url.includes('/idle'));
       check(now, 'la scheda scaricata resta nella barra');
       if (now) { await send('Target.activateTarget', { targetId: now.targetId }); check(await until(() => live.get('idle') === 1, 10000), 'si ricarica quando la si riapre'); }

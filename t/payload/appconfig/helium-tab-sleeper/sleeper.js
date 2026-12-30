@@ -24,7 +24,7 @@ async function ask(id) {
       chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, func: busy, injectImmediately: true }),
       new Promise(ok => setTimeout(ok, 3000))
     ]);
-    return r ? r.some(f => f.result) : null;
+    return r ? r.some(f => f.result !== false) : null;   // un riquadro che non risponde vale occupato
   } catch { return null; }
 }
 
@@ -35,20 +35,15 @@ async function plan(at) {
 }
 
 // La scheda lasciata: l'utente non puo' piu' scriverci, quindi lo stato dei moduli letto adesso resta valido anche quando si congela
-const turn = new Map();   // vale solo l'ultima lettura: una piu' vecchia che finisce dopo non deve sovrascriverla
 async function left(id) {
-  const k = 't' + id, now = Date.now(), n = (turn.get(id) || 0) + 1;
-  turn.set(id, n);
+  const k = 't' + id, now = Date.now();
   await store.set({ [k]: { at: now, busy: true } });   // se il controllo non finisce, la scheda resta protetta
-  const busy = await ask(id);
-  if (turn.get(id) !== n) return;
-  await store.set({ [k]: { at: now, busy } });
+  await store.set({ [k]: { at: now, busy: await ask(id) } });
   await plan(now + IDLE);
 }
 
 chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
   // da qui l'utente puo' scriverci: la lettura vecchia non vale piu' (senza lettura la scheda congelata resta protetta)
-  turn.set(tabId, (turn.get(tabId) || 0) + 1);
   await store.remove('t' + tabId);
   const k = 'w' + windowId, prev = (await store.get(k))[k];
   await store.set({ [k]: tabId });
@@ -59,7 +54,7 @@ chrome.tabs.onUpdated.addListener(async (id, change, tab) => {
   // audio appena finito, o scheda aperta in secondo piano: i 15 minuti partono da qui
   if (change.audible === false || change.status === 'complete') await left(id);
 });
-chrome.tabs.onRemoved.addListener(id => { turn.delete(id); store.remove('t' + id); });
+chrome.tabs.onRemoved.addListener(id => store.remove('t' + id));
 chrome.windows.onRemoved.addListener(id => store.remove('w' + id));
 
 async function sweep() {
