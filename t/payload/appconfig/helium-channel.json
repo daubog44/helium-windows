@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "official": {
+    "version": "0.23.4.1",
+    "chromium": "159.0.8154.112",
+    "url": "https://github.com/imputnet/helium-windows/releases/download/0.23.4.1/helium_0.23.4.1_x64-installer.exe",
+    "size": 130403408,
+    "sha256": "488cd502f97e5b919bdf92143ca0b5f953e21011974c26cd215d035462c9fedb"
+  },
+  "cachy": null
+}

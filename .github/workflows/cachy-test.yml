@@ -1,0 +1,60 @@
+# Behaviour and memory tests of the CachyWin configuration on the OFFICIAL Helium build (branch cachy-test only).
+name: CachyWin tests on official Helium
+on:
+  push:
+    branches: [cachy-test]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+jobs:
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { part: [shell, channel, forcelist] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: ./t/scripts/test-helium-install.ps1 -Part ${{ matrix.part }} -Payload t/payload
+  behaviour:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { t: [bf-official, bf-launcher, sleeper] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - run: |
+          New-Item -ItemType Directory -Force 'C:\Program Files\CachyWin' | Out-Null; Copy-Item t/payload/* 'C:\Program Files\CachyWin' -Recurse
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\Program Files\CachyWin\CachyWin-Helium.ps1' -Update; if ($LASTEXITCODE) { exit 1 }
+          $x = "$env:LOCALAPPDATA\imput\Helium\Application\chrome.exe"; $l = 'C:\Program Files\CachyWin\cachywin-helium.exe'
+          switch ('${{ matrix.t }}') {
+            'bf-official' { node t/scripts/test-helium.mjs --exe $x --mode bfcache --bf 6 }
+            'bf-launcher' { node t/scripts/test-helium.mjs --exe $l --mode bfcache --bf 1; if (-not $LASTEXITCODE) { node t/scripts/test-helium.mjs --exe $l --mode cmdline } }
+            'sleeper' { node t/scripts/test-helium.mjs --exe $x --mode sleeper --ext t/payload/appconfig/helium-tab-sleeper }
+          }
+          exit $LASTEXITCODE
+  ram:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: nav, args: '--light --nav --only base,bf1,cachywin' }
+          - { name: tabs, args: '--only base,limit4,sleeper,cachywin' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - run: |
+          New-Item -ItemType Directory -Force 'C:\Program Files\CachyWin' | Out-Null; Copy-Item t/payload/* 'C:\Program Files\CachyWin' -Recurse
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\Program Files\CachyWin\CachyWin-Helium.ps1' -Update; if ($LASTEXITCODE) { exit 1 }
+          Get-CimInstance Win32_ComputerSystem | Format-List Model, NumberOfLogicalProcessors, TotalPhysicalMemory
+          node t/scripts/bench-helium-ram.mjs --reps 5 --ext t/payload/appconfig/helium-tab-sleeper --out ram-${{ matrix.name }}.json ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'ram-${{ matrix.name }}', path: 'ram-*.json' }

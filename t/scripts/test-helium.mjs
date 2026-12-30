@@ -1,0 +1,118 @@
+// CachyWin - prove di comportamento su Helium (docs/BROWSER.md, docs/HELIUM_BUILD.md). Profilo temporaneo, pagine locali.
+// Uso: node scripts/test-helium.mjs --exe <chrome.exe o cachywin-helium.exe> --mode <prova> [--bf 1|6] [--ext cartella] [-- flag extra]
+//   bfcache   quante pagine restano nella cache avanti/indietro (--bf: valore atteso)
+//   https     una pagina HTTPS vera
+//   discard   build custom: una scheda ferma viene scaricata dal browser stesso (tempo ridotto a 30 s, servono le policy di Memory Saver)
+//   sleeper   estensione cachywin-tab-sleeper con attesa di 1 minuto: scarica la scheda ferma, non quelle con testo, fissate o in chiamata
+//   ext       --bf 1: l'estensione cachywin-tab-sleeper deve essere attiva; --bf 0: non deve esserlo
+//   cmdline   riga di comando con cui gira il browser
+// Esce con 0 se la prova riesce. "Scaricata" = la pagina ha chiuso la connessione aperta verso il server locale.
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+
+const arg = (n, d) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; };
+const exe = arg('--exe'), mode = arg('--mode'), cut = process.argv.indexOf('--');
+const extra = cut > 0 ? process.argv.slice(cut + 1) : [];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const until = async (f, ms, step = 500) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(step)) { const v = await f(); if (v) return v; } return null; };
+
+const live = new Map();   // nome pagina -> connessioni aperte
+const server = http.createServer((q, r) => {
+  const u = new URL(q.url, 'http://x');
+  if (u.pathname === '/live') {
+    const n = u.searchParams.get('n');
+    live.set(n, (live.get(n) || 0) + 1); q.on('close', () => live.set(n, live.get(n) - 1));
+    r.writeHead(200, { 'content-type': 'text/event-stream' }); r.write(':\n\n'); return;
+  }
+  r.setHeader('content-type', 'text/html');
+  const n = u.searchParams.get('n');
+  r.end(`<!doctype html><title>${u.pathname}</title><h1>${u.pathname}</h1><input id=i><video id=v muted></video><script>
+addEventListener('pageshow',e=>window.fromCache=e.persisted);${n ? `new EventSource('/live?n=${n}')` : ''}</script>`);
+});
+await new Promise(r => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-helium-test-'));
+let ext = arg('--ext', '');
+if (ext) {   // copia con 1 minuto al posto di 15: stesso codice, prova breve
+  const to = path.join(dir, 'ext'); fs.cpSync(ext, to, { recursive: true });
+  const f = path.join(to, 'sleeper.js'), s = fs.readFileSync(f, 'utf8');
+  if (!s.includes('const IDLE_MIN = 15;')) throw new Error('sleeper.js: IDLE_MIN non e\' 15');
+  fs.writeFileSync(f, s.replace('const IDLE_MIN = 15;', 'const IDLE_MIN = 1;')); extra.push(`--load-extension=${to}`);
+}
+const child = spawn(exe, [`--user-data-dir=${path.join(dir, 'p')}`, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
+  '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...extra, 'about:blank'], { stdio: 'ignore' });
+child.on('error', e => { console.error(e.message); process.exit(1); });
+
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'OK  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const port = path.join(dir, 'p', 'DevToolsActivePort');
+if (!await until(() => fs.existsSync(port) && fs.readFileSync(port, 'utf8').includes('\n'), 40000, 200)) { console.error('FAIL Helium non parte'); process.exit(1); }
+const [p, u] = fs.readFileSync(port, 'utf8').trim().split('\n');
+const ws = new WebSocket(`ws://127.0.0.1:${p}${u}`); await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+let id = 0; const wait = new Map();
+ws.onmessage = m => { const d = JSON.parse(m.data); wait.get(d.id)?.(d.result ?? d); wait.delete(d.id); };
+const send = (method, params = {}, sessionId) => Promise.race([new Promise(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method, params, sessionId })); }), sleep(15000)]);
+const attach = async targetId => (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
+const js = async (s, expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }, s))?.result?.value;
+const open = async url => { const { targetId } = await send('Target.createTarget', { url }); await sleep(1500); return targetId; };
+
+try {
+  if (mode === 'bfcache') {
+    const s = await attach(await open(`${base}/p0`));
+    for (let i = 1; i <= 3; i++) { await send('Page.navigate', { url: `${base}/p${i}` }, s); await sleep(1200); }
+    const back = async () => { await js(s, 'history.back()'); await sleep(1500); return [await js(s, 'document.title'), await js(s, 'window.fromCache===true')]; };
+    // cache_size/1: la prima indietro e' in cache, le altre no. Predefinito: tutte in cache.
+    const seen = [await back(), await back(), await back()];
+    const want = arg('--bf', '1') === '1' ? [true, null, null] : [true, true, true];
+    console.log('indietro:', JSON.stringify(seen));
+    check(seen.map(x => x[0]).join() === '/p2,/p1,/p0', 'navigazione indietro');
+    // dopo un "indietro" la pagina lasciata occupa l'unico posto: le successive arrivano dalla rete
+    check(want[1] === null ? seen[0][1] && !seen[1][1] && !seen[2][1] : seen.every(x => x[1]), `cache avanti/indietro da ${arg('--bf', '1')}`);
+  } else if (mode === 'https') {
+    const s = await attach(await open('https://example.com/'));
+    check(/Example/.test(await until(() => js(s, 'document.title'), 15000) || ''), 'pagina HTTPS');
+  } else if (mode === 'ext') {
+    const sw = await until(async () => (await send('Target.getTargets')).targetInfos.find(x => x.url.endsWith('/sleeper.js')), 25000);
+    check(!!sw === (arg('--bf') === '1'), `estensione ${sw ? 'attiva' : 'assente'}`);
+  } else if (mode === 'cmdline') {
+    const v = await send('Browser.getVersion'); const s = await attach(await open('chrome://version/'));
+    console.log(v.product, '\n' + await js(s, 'document.querySelector("#command_line").textContent'));
+  } else if (mode === 'discard') {
+    await open(`${base}/idle?n=idle`); await open(`${base}/front?n=front`);
+    check(live.get('idle') === 1, 'scheda caricata');
+    const t = Date.now(); const gone = await until(() => live.get('idle') === 0, 150000);
+    check(gone, `scheda ferma scaricata dal browser dopo ${Math.round((Date.now() - t) / 1000)} s`);
+    check(live.get('front') === 1, 'scheda attiva intatta');
+  } else if (mode === 'sleeper') {
+    const sw = await until(async () => (await send('Target.getTargets')).targetInfos.find(x => x.type === 'service_worker' && x.url.endsWith('/sleeper.js')), 15000);
+    check(sw, 'estensione caricata senza modalita\' sviluppatore');
+    if (sw) {
+      const typed = await open(`${base}/typed?n=typed`); let s = await attach(typed);
+      await js(s, 'i.focus()'); await send('Input.insertText', { text: 'bozza' }, s); await send('Target.detachFromTarget', { sessionId: s });
+      const call = await open(`${base}/call?n=call`); s = await attach(call);
+      check(await js(s, 'navigator.mediaDevices.getUserMedia({video:true}).then(m=>{v.srcObject=m;return true})'), 'chiamata simulata');
+      await send('Target.detachFromTarget', { sessionId: s });
+      const idle = await open(`${base}/idle?n=idle`);
+      await open(`${base}/pinned?n=pinned`);
+      s = await attach(sw.targetId);
+      check(await js(s, `chrome.tabs.query({url:'${base}/pinned*'}).then(t=>chrome.tabs.update(t[0].id,{pinned:true})).then(t=>t.pinned)`), 'scheda fissata');
+      await send('Target.detachFromTarget', { sessionId: s });
+      await open(`${base}/front?n=front`);
+      const t = Date.now(); const gone = await until(() => live.get('idle') === 0, 170000);
+      check(gone, `scheda ferma scaricata dopo ${Math.round((Date.now() - t) / 1000)} s (attesa 60)`);
+      await sleep(35000);
+      for (const n of ['typed', 'call', 'pinned', 'front']) check(live.get(n) === 1, `scheda "${n}" intatta`);
+      const now = (await send('Target.getTargets')).targetInfos.find(x => x.url.includes('/idle'));
+      check(now, 'la scheda scaricata resta nella barra');
+      if (now) { await send('Target.activateTarget', { targetId: now.targetId }); check(await until(() => live.get('idle') === 1, 10000), 'si ricarica quando la si riapre'); }
+    }
+  } else { console.error('--mode bfcache|https|ext|cmdline|discard|sleeper'); failed = 1; }
+} finally {
+  await Promise.race([send('Browser.close'), sleep(2000)]); await sleep(1500);
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (e) { console.error('profilo temporaneo non cancellato:', dir, e.code); }
+}
+process.exit(failed ? 1 : 0);
