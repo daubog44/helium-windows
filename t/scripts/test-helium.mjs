@@ -94,7 +94,8 @@ try {
     check(sw, 'estensione caricata senza modalita\' sviluppatore');
     if (sw) {
       const typed = await open(`${base}/typed?n=typed`); let s = await attach(typed);
-      await js(s, 'i.focus()'); await send('Input.insertText', { text: 'bozza' }, s); await send('Target.detachFromTarget', { sessionId: s });
+      await js(s, 'i.focus()'); await send('Input.insertText', { text: 'bozza' }, s);
+      check(await js(s, 'i.value') === 'bozza', 'testo digitato'); await send('Target.detachFromTarget', { sessionId: s });
       const call = await open(`${base}/call?n=call`); s = await attach(call);
       // Fotocamera finta; dove il sistema non la offre, un flusso da canvas: per l'estensione conta che un video riceva un flusso dal vivo
       const how = await js(s, `Promise.race([navigator.mediaDevices.getUserMedia({video:true}),new Promise((_,j)=>setTimeout(()=>j({name:'nessuna risposta'}),8000))])
@@ -107,7 +108,11 @@ try {
       check(await js(s, `chrome.tabs.query({url:'${base}/pinned*'}).then(t=>chrome.tabs.update(t[0].id,{pinned:true})).then(t=>t.pinned)`), 'scheda fissata');
       await send('Target.detachFromTarget', { sessionId: s });
       await open(`${base}/front?n=front`);
-      const t = Date.now(); const gone = await until(() => live.get('idle') === 0, 170000);
+      const t = Date.now(); await sleep(45000);
+      s = await attach(sw.targetId);   // cosa sa l'estensione poco prima di decidere
+      console.log('     stato:', await js(s, "Promise.all([chrome.tabs.query({}),chrome.storage.session.get(null)]).then(([t,a])=>JSON.stringify(t.map(x=>[x.url.split('/').pop(),x.active?'attiva':'',x.frozen?'congelata':'',a['t'+x.id]?.busy??'nessuna lettura'].join(' '))))"));
+      await send('Target.detachFromTarget', { sessionId: s });
+      const gone = await until(() => live.get('idle') === 0, 125000);
       check(gone, `scheda ferma scaricata dopo ${Math.round((Date.now() - t) / 1000)} s (attesa 60)`);
       await sleep(35000);
       for (const n of ['typed', 'call', 'pinned', 'front']) check(live.get(n) === 1, `scheda "${n}" intatta`);
