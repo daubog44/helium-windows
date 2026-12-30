@@ -89,9 +89,10 @@ else {
   Check ((Test-Path "$w\s.crx") -and $id.Length -eq 32) "CRX creato, id $id"
   "<?xml version='1.0' encoding='UTF-8'?><gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'><app appid='$id'><updatecheck codebase='http://127.0.0.1:8099/s.crx' version='1.0.0'/></app></gupdate>" | Set-Content "$w\update.xml" -Encoding ASCII
   $srv = Start-Process node -ArgumentList '-e', "`"require('http').createServer((q,r)=>{const f=q.url.split('?')[0];console.log(f);r.setHeader('content-type',f.endsWith('crx')?'application/x-chrome-extension':'text/xml');r.end(require('fs').readFileSync('$($w -replace '\\','/')'+f))}).listen(8099)`"" -PassThru -WindowStyle Hidden -RedirectStandardOutput "$w\srv.log"
+  Start-Sleep 2; Check ((Invoke-WebRequest 'http://127.0.0.1:8099/update.xml?prova' -UseBasicParsing).StatusCode -eq 200) 'il server delle estensioni risponde'
   $k = 'HKLM:\SOFTWARE\Policies\Helium\ExtensionInstallForcelist'; $null = New-Item $k -Force; Set-ItemProperty $k 1 "$id;http://127.0.0.1:8099/update.xml"
   & node $test --exe "$app\chrome.exe" --mode ext --bf 0; Check ($LASTEXITCODE -eq 0) 'ExtensionInstallForcelist da un server nostro: estensione rifiutata'
-  "     richieste al server: $((Get-Content "$w\srv.log" -EA SilentlyContinue) -join ' ')"
+  "     richieste al server (la prima e' la nostra prova): $((Get-Content "$w\srv.log" -EA SilentlyContinue) -join ' ')"
   Remove-Item $k -Recurse -Force
   & node $test --exe "$cw\cachywin-helium.exe" --mode ext --bf 1; Check ($LASTEXITCODE -eq 0) 'cachywin-helium.exe (--load-extension): estensione attiva'
   $srv | Stop-Process -Force
