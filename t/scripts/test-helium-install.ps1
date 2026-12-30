@@ -39,6 +39,12 @@ if ($Part -eq 'shell') {
   $l = Get-Link
   Check ($l.target -eq "$cw\cachywin-helium.exe" -and $l.aumid -eq $before.aumid) "collegamento Start -> launcher, stesso AppUserModelID ($($l.aumid))"
 
+  if (Test-Path "$cw\CachyWin-Smooth.ps1") {
+    $null = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$cw\CachyWin-Smooth.ps1" -Pins
+    $pin = "$(Get-Content "$env:LOCALAPPDATA\Smooth\config.toml" | Where-Object { $_ -match '^pins' })"; "     $pin"
+    Check ($pin.Contains("'$($l.aumid)'") -and $pin -notmatch 'chrome\.exe') 'pin di Smooth = AppUserModelID di Helium'
+  }
+
   foreach ($how in @(@('link https', { Start-Process 'https://example.com/?a=1&b=2' }), @('collegamento Start (AppsFolder)', { Start-Process "shell:AppsFolder\$($l.aumid)" }), @('App Paths (Alt+B)', { Start-Process 'cachywin-helium' }))) {
     Stop-Helium; & $how[1]; $c = Get-FirstCmd; "     $c"
     Check ($c -match 'BackForwardCacheSize:cache_size/1' -and $c -match 'helium-tab-sleeper') "$($how[0]): Helium parte con i flag"
@@ -68,7 +74,7 @@ elseif ($Part -eq 'channel') {
   # ritorno a una versione piu' vecchia: si parte da 0.23.1.1
   Get-ChildItem $app -Directory | Where-Object Name -match '^\d' | Select-Object -First 1 | ForEach-Object { (Start-Process "$($_.FullName)\Installer\setup.exe" '--uninstall --force-uninstall' -PassThru).WaitForExit(120000) | Out-Null }
   Remove-Item "$env:LOCALAPPDATA\CachyWin\helium" -Recurse -Force
-  $r = (Invoke-RestMethod 'https://api.github.com/repos/imputnet/helium-windows/releases/tags/0.23.1.1' -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }).assets | Where-Object name -eq 'helium_0.23.1.1_x64-installer.exe'
+  $r = (Invoke-RestMethod 'https://api.github.com/repos/imputnet/helium-windows/releases/tags/0.23.1.1' -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }).assets | Where-Object name -eq 'helium_0.23.1.1_x64-mini-installer.exe'
   $o = @{ version = '0.23.1.1'; url = $r.browser_download_url; size = $r.size; sha256 = ($r.digest -replace '^sha256:') }
   Check ((Run-Helium -Update -Catalog (New-Catalog $o $null)) -match '0\.23\.1\.1 installato') 'installata 0.23.1.1'
   $mark = "$env:LOCALAPPDATA\imput\Helium\User Data\prova.txt"; $null = New-Item (Split-Path $mark) -ItemType Directory -Force; 'x' | Set-Content $mark
