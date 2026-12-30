@@ -1,0 +1,4 @@
+
+cachywin/back-forward-cache-size.patch
+cachywin/memory-saver-fast-discard.patch
+cachywin/renderer-limit-low-ram.patch

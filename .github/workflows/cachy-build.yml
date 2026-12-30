@@ -1,0 +1,165 @@
+# CachyWin build of Helium for Windows x64: official tag + patches/cachywin, on free GitHub-hosted runners.
+# Unsigned, no WinSparkle (its two variables are never set here), so Helium cannot replace itself.
+# Each stage lasts up to 5.5 h and hands its build tree to the next one. Started by cachy-watch.yml or by hand.
+name: CachyWin build
+run-name: Helium ${{ inputs.tag }}-cachy.${{ inputs.rev }}
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Official Helium tag (X.Y.Z.W)
+        required: true
+      rev:
+        description: CachyWin revision for that tag
+        default: '1'
+      publish:
+        description: Publish the prerelease when the smoke test passes
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: cachy-build
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      upstream: ${{ steps.o.outputs.upstream }}
+      chromium: ${{ steps.o.outputs.chromium }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - id: o
+        env: { TAG: '${{ inputs.tag }}' }
+        run: bash cachywin/overlay.sh "$TAG"
+      - run: python3 cachywin/check_patches.py
+      - run: python3 helium-chromium/devutils/lint.py -t .
+  build-1:
+    needs: check
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: false }
+  build-2:
+    needs: build-1
+    if: needs.build-1.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-3:
+    needs: build-2
+    if: needs.build-2.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-4:
+    needs: build-3
+    if: needs.build-3.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-5:
+    needs: build-4
+    if: needs.build-4.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-6:
+    needs: build-5
+    if: needs.build-5.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-7:
+    needs: build-6
+    if: needs.build-6.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-8:
+    needs: build-7
+    if: needs.build-7.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-9:
+    needs: build-8
+    if: needs.build-8.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-10:
+    needs: build-9
+    if: needs.build-9.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-11:
+    needs: build-10
+    if: needs.build-10.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-12:
+    needs: build-11
+    if: needs.build-11.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-13:
+    needs: build-12
+    if: needs.build-12.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-14:
+    needs: build-13
+    if: needs.build-13.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  build-15:
+    needs: build-14
+    if: needs.build-14.outputs.finished == 'false'
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true }
+  package:
+    needs: [build-1, build-2, build-3, build-4, build-5, build-6, build-7, build-8, build-9, build-10, build-11, build-12, build-13, build-14, build-15]
+    if: ${{ !cancelled() && !failure() && !contains(join(needs.*.outputs.packaged, ','), 'true') }}
+    uses: ./.github/workflows/cachy-stage.yml
+    with: { tag: '${{ inputs.tag }}', from-artifact: true, last: true }
+  smoke:
+    needs: [build-1, build-2, build-3, build-4, build-5, build-6, build-7, build-8, build-9, build-10, build-11, build-12, build-13, build-14, build-15, package]
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: helium-cachy-x64, path: pkg }
+      - name: Install and test
+        shell: pwsh
+        env: { TAG: '${{ inputs.tag }}' }
+        run: ./cachywin/smoke.ps1 -Dir pkg -Tag $env:TAG -Cachy
+  release:
+    needs: [check, smoke]
+    if: ${{ !cancelled() && !failure() && inputs.publish && needs.smoke.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: helium-cachy-x64, path: pkg }
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REV: ${{ inputs.rev }}
+          UPSTREAM: ${{ needs.check.outputs.upstream }}
+          CHROMIUM: ${{ needs.check.outputs.chromium }}
+        run: |
+          [[ "$REV" =~ ^[0-9]+$ ]] || exit 2
+          v="$TAG-cachy.$REV"; cd pkg
+          f="helium_${v}_x64-installer.exe"
+          mv "helium_${TAG}_x64-installer.exe" "$f"
+          mv "helium_${TAG}_x64-windows.zip" "helium_${v}_x64-windows.zip"
+          jq -n --arg version "$TAG" --arg rev "$REV" --arg chromium "$CHROMIUM" --arg upstream "$UPSTREAM" --arg cachy "$GITHUB_SHA" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --arg file "$f" \
+            --arg sha256 "$(sha256sum "$f" | cut -d' ' -f1)" --argjson size "$(stat -c%s "$f")" \
+            '{version:$version,rev:($rev|tonumber),channel:"cachy",chromium:$chromium,upstreamCommit:$upstream,cachyCommit:$cachy,run:$run,file:$file,sha256:$sha256,size:$size}' > helium-cachy.json
+          cat helium-cachy.json
+          {
+            echo "Unofficial, unsigned CachyWin build of Helium $TAG (Chromium $CHROMIUM). Not affiliated with or supported by imput."
+            echo; echo "Differences: \`patches/cachywin/\` (3 patches), no internal updater, no Widevine VMP signature."
+            echo; echo "Source: official commit $UPSTREAM + this repository at $GITHUB_SHA, joined by \`cachywin/overlay.sh $TAG\`."
+          } > notes.md
+          gh release create "$v" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$v" --notes-file notes.md \
+            "$f" "helium_${v}_x64-windows.zip" helium-cachy.json

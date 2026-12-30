@@ -1,0 +1,62 @@
+# One stage of the CachyWin build. Same steps as upstream build-stage.yml, without ARM64, Azure signing and EVS.
+name: CachyWin build stage
+on:
+  workflow_call:
+    inputs:
+      tag: { required: true, type: string }
+      from-artifact: { required: true, type: boolean }
+      last: { required: false, type: boolean, default: false }
+    outputs:
+      finished: { value: '${{ jobs.stage.outputs.finished }}' }
+      packaged: { value: '${{ jobs.stage.outputs.packaged }}' }
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: windows-2025
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.stage.outputs.finished }}
+      packaged: ${{ steps.package.outputs.packaged }}
+    steps:
+      - run: git config --global core.autocrlf false; git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Official tag + CachyWin patches
+        shell: bash
+        env: { TAG: '${{ inputs.tag }}' }
+        run: bash cachywin/overlay.sh "$TAG" && df -h
+      - uses: ./.github/actions/prepare-environment
+      - uses: ./.github/actions/stage
+        id: stage
+        with:
+          from_artifact: ${{ inputs.from-artifact }}
+          package_here: true
+          save_artifact: ${{ !inputs.last }}
+      - name: Disk left
+        if: always()
+        shell: bash
+        run: df -h
+      - name: Build must be complete
+        if: inputs.last && steps.stage.outputs.finished != 'true'
+        shell: bash
+        run: echo "not finished within the available stages"; exit 1
+      - name: Package (unsigned)
+        id: package
+        if: steps.stage.outputs.finished == 'true' && (inputs.last || steps.stage.outputs.package_here == 'true')
+        shell: pwsh
+        working-directory: C:\helium-windows
+        run: |
+          if (Select-String -Path build\src\out\Default\args.gn -Pattern 'enable_winsparkle' -Quiet) { throw 'WinSparkle must not be in this build' }
+          python package.py --output-dir C:\helium-windows\cachy-out
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem cachy-out | Get-FileHash | Format-List
+          'packaged=true' >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: steps.package.outputs.packaged == 'true'
+        with:
+          name: helium-cachy-x64
+          path: C:\helium-windows\cachy-out\helium*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

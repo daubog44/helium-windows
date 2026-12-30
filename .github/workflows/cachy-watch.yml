@@ -1,0 +1,56 @@
+# Daily: is there a new official Helium? Do our patches still apply? Only then start the long build.
+# If they do not, an issue is opened and CachyWin keeps shipping the official build: a security fix never waits for a RAM patch.
+name: CachyWin watch
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Official tag to check (empty = latest release)
+        default: ''
+      build:
+        description: Start the build if the patches apply
+        type: boolean
+        default: true
+permissions:
+  contents: read
+  actions: write
+  issues: write
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      FORCE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Latest official release
+        id: tag
+        run: |
+          tag="${FORCE_TAG:-$(gh api repos/imputnet/helium-windows/releases/latest -q .tag_name)}"
+          [[ "$tag" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "unexpected tag: $tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          # Any earlier run for this version counts, failed ones too: retries are started by hand (rev or rerun)
+          n=$(gh run list --workflow cachy-build.yml -L 100 --json displayTitle -q "[.[]|select(.displayTitle|startswith(\"Helium $tag-cachy.\"))]|length")
+          echo "known=$n" >> "$GITHUB_OUTPUT"
+          echo "Official: $tag, builds already started: $n" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Official tag + CachyWin patches
+        run: bash cachywin/overlay.sh "${{ steps.tag.outputs.tag }}"
+      - name: Patches apply
+        id: patches
+        run: python3 cachywin/check_patches.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - run: python3 helium-chromium/devutils/lint.py -t .
+      - name: Start the build
+        if: steps.tag.outputs.known == '0' && (github.event_name == 'schedule' || inputs.build)
+        run: gh workflow run cachy-build.yml --ref "$GITHUB_REF_NAME" -f tag="${{ steps.tag.outputs.tag }}" -f rev=1
+      - name: Open an issue when the patches no longer apply
+        if: failure() && steps.patches.outcome == 'failure'
+        run: |
+          t="CachyWin patches do not apply to Helium ${{ steps.tag.outputs.tag }}"
+          [ "$(gh issue list --state all --search "in:title \"$t\"" --json number -q length)" = 0 ] && \
+            gh issue create --title "$t" --body "Log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Until this is fixed CachyWin ships the official build." || true
