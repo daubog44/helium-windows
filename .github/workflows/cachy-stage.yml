@@ -26,6 +26,20 @@ jobs:
         shell: bash
         env: { TAG: '${{ inputs.tag }}' }
         run: bash cachywin/overlay.sh "$TAG" && df -h
+      # C: on the free runners has about 25 GB left, D: about 220: run 52674384060 filled C: while unpacking Chromium.
+      # The official actions hardcode C:\helium-windows, so the path is rewritten in the checked-out copy only.
+      - name: Build on D
+        shell: bash
+        run: |
+          grep -rlF 'C:\' .github/actions --include=action.yml --include=index.js | xargs sed -i 's/C:\(\\\{1,2\}\)helium-windows/D:\1helium-windows/g'
+          if grep -rnE 'C:.{1,2}helium-windows' .github/actions; then echo 'C: path left'; exit 1; fi
+          grep -qF 'D:\\helium-windows' .github/actions/stage/index.js
+          grep -qF 'D:\helium-windows' .github/actions/prepare-environment/action.yml
+          mkdir -p /d/tmp
+          { echo 'TEMP=D:\tmp'; echo 'TMP=D:\tmp'; echo 'PIP_CACHE_DIR=D:\tmp\pip'; echo 'npm_config_cache=D:\tmp\npm'; } >> "$GITHUB_ENV"
+          free=$(df -BG --output=avail /d | tail -1 | tr -dc 0-9)
+          echo "D: $free GB free"
+          [ "$free" -ge 150 ] || { echo 'D: has less than 150 GB free'; exit 1; }
       - uses: ./.github/actions/prepare-environment
       - uses: ./.github/actions/stage
         id: stage
@@ -45,10 +59,10 @@ jobs:
         id: package
         if: steps.stage.outputs.finished == 'true' && (inputs.last || steps.stage.outputs.package_here == 'true')
         shell: pwsh
-        working-directory: C:\helium-windows
+        working-directory: D:\helium-windows
         run: |
           if (Select-String -Path build\src\out\Default\args.gn -Pattern 'enable_winsparkle' -Quiet) { throw 'WinSparkle must not be in this build' }
-          python package.py --output-dir C:\helium-windows\cachy-out
+          python package.py --output-dir D:\helium-windows\cachy-out
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-ChildItem cachy-out | Get-FileHash | Format-List
           'packaged=true' >> $env:GITHUB_OUTPUT
@@ -56,7 +70,7 @@ jobs:
         if: steps.package.outputs.packaged == 'true'
         with:
           name: helium-cachy-x64
-          path: C:\helium-windows\cachy-out\helium*
+          path: D:\helium-windows\cachy-out\helium*
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
